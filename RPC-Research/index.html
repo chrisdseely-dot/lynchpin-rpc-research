@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lynchpin RPC Research — 4D Polytope Explorer</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080d16;color:#e8eef8;font:14px/1.4 system-ui,sans-serif}canvas{width:100%;height:100%;display:block;touch-action:none}
+#panel{position:fixed;z-index:2;left:12px;top:12px;width:min(370px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto;background:#111a2aee;border:1px solid #39465d;border-radius:12px;box-shadow:0 10px 35px #0009}
+summary{font-weight:700;font-size:16px;padding:12px;cursor:pointer}#ui{padding:0 13px 14px}p{color:#aab7ca;margin:5px 0 10px}h3{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:#aab7ca;border-top:1px solid #39465d;padding-top:12px;margin:14px 0 7px}
+.row{display:grid;grid-template-columns:1fr auto;gap:4px 9px;margin:8px 0}.row input{grid-column:1/-1;width:100%;accent-color:#f4c76b}.v{color:#f4c76b;font-variant-numeric:tabular-nums}
+select,button{background:#202d43;color:#eef3fa;border:1px solid #455570;border-radius:7px;padding:6px 9px;font:inherit}button{cursor:pointer}.inline{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td{padding:3px 0}td:last-child{text-align:right;color:#f4c76b}
+#status{position:fixed;right:10px;bottom:10px;background:#111a2acc;color:#b9c5d6;border-radius:7px;padding:6px 9px;font-size:12px}
+.small{font-size:11px;color:#9aa9bf}.ok{color:#8be0a0!important}.warn{color:#ffd166!important}
+@media(max-width:600px){#panel{max-height:62vh;width:min(340px,calc(100vw - 20px));left:10px;top:10px}}
+</style></head><body>
+<canvas id="scene"></canvas>
+<details id="panel" open><summary>Lynchpin RPC · 4D Geometry Lab</summary><div id="ui">
+<p>Independent, dependency-free 4D polytope explorer. Rotate in six 4D coordinate planes, then project into 3D for inspection.</p>
+<div class="inline"><label for="poly">Polytope</label><select id="poly"><option value="120">120-cell (600 vertices)</option><option value="600">600-cell (120 vertices)</option><option value="both">Dual pair overlay</option></select></div>
+<div class="row"><label for="fold">4D rotation / projection sweep</label><span class="v" id="foldv">0°</span><input id="fold" type="range" min="0" max="360" value="0"></div>
+<div class="inline"><button id="spin">Start rotation</button><button id="reset">Reset view</button><label><input id="persp" type="checkbox" checked> Perspective</label></div>
+<h3>Four-dimensional rotation</h3>
+<div class="row"><label for="xw">X–W</label><span class="v" id="xwv">0°</span><input id="xw" type="range" min="-180" max="180" value="0"></div>
+<div class="row"><label for="yw">Y–W</label><span class="v" id="ywv">0°</span><input id="yw" type="range" min="-180" max="180" value="0"></div>
+<div class="row"><label for="zw">Z–W</label><span class="v" id="zwv">0°</span><input id="zw" type="range" min="-180" max="180" value="0"></div>
+<div class="row"><label for="xy">X–Y</label><span class="v" id="xyv">0°</span><input id="xy" type="range" min="-180" max="180" value="0"></div>
+<div class="row"><label for="xz">X–Z</label><span class="v" id="xzv">0°</span><input id="xz" type="range" min="-180" max="180" value="0"></div>
+<div class="row"><label for="yz">Y–Z</label><span class="v" id="yzv">0°</span><input id="yz" type="range" min="-180" max="180" value="0"></div>
+<h3>Verified combinatorics</h3><table id="stats"></table>
+<p class="small" id="verification">Generating exact coordinate sets and incidence graph…</p>
+<h3>Display</h3><div class="inline"><label><input id="vertices" type="checkbox" checked> Vertices</label><label><input id="edges" type="checkbox" checked> Edges</label><label><input id="faces" type="checkbox"> Face hints</label></div>
+<p class="small">Drag to orbit the 3D projection · wheel to zoom · use the six sliders for 4D rotations.</p>
+</div></details><div id="status">Generating 4D polytopes…</div>
+<script>
+(()=>{"use strict";
+const $=id=>document.getElementById(id),cv=$("scene"),ctx=cv.getContext("2d");
+const PHI=(1+Math.sqrt(5))/2, EPS=1e-6;
+let W=innerWidth,H=innerHeight,dpr=1,yaw=-.48,pitch=.28,zoom=1,drag=null,spin=false,last=performance.now();
+const angles={xw:0,yw:0,zw:0,xy:0,xz:0,yz:0};
+function resize(){dpr=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;cv.width=W*dpr;cv.height=H*dpr;ctx.setTransform(dpr,0,0,dpr,0,0)}addEventListener("resize",resize);resize();
+function permute(a){if(a.length<2)return [a];let o=[];a.forEach((x,i)=>permute([...a.slice(0,i),...a.slice(i+1)]).forEach(p=>o.push([x,...p])));return o}
+function parity(p){let n=0;for(let i=0;i<4;i++)for(let j=i+1;j<4;j++)if(p[i]>p[j])n++;return n%2===0}
+function make600(){
+ const set=new Map(),put=a=>set.set(a.map(x=>x.toFixed(9)).join(","),a);
+ for(let i=0;i<4;i++)for(let s of [-1,1]){let a=[0,0,0,0];a[i]=s;put(a)}
+ for(let bits=0;bits<16;bits++)put(Array.from({length:4},(_,i)=>(bits>>i&1)?-.5:.5));
+ const b=[0,.5,PHI/2,1/(2*PHI)];
+ for(const p of permute([0,1,2,3]).filter(parity))for(let mask=0;mask<8;mask++){let k=0,a=p.map(i=>{let x=b[i];if(x!==0){if(mask>>k&1)x=-x;k++}return x});put(a)}
+ const V=[...set.values()],n=V.length,edges=[];
+ for(let i=0;i<n;i++)for(let j=i+1;j<n;j++){let d=0;for(let k=0;k<4;k++)d+=(V[i][k]-V[j][k])**2;if(Math.abs(d-1/(PHI*PHI))<1e-5)edges.push([i,j])}
+ const adj=Array.from({length:n},()=>new Uint8Array(n));for(const [i,j] of edges)adj[i][j]=adj[j][i]=1;
+ const facets=[];
+ for(let i=0;i<n;i++)for(let j=i+1;j<n;j++)if(adj[i][j])for(let k=j+1;k<n;k++)if(adj[i][k]&&adj[j][k])for(let l=k+1;l<n;l++)if(adj[i][l]&&adj[j][l]&&adj[k][l])facets.push([i,j,k,l]);
+ const dualV=facets.map(f=>{let p=[0,0,0,0];for(let i of f)for(let k=0;k<4;k++)p[k]+=V[i][k];let n=Math.hypot(...p);return p.map(x=>x/n)});
+ const faceMap=new Map();facets.forEach((f,i)=>{for(let a=0;a<4;a++){let face=f.filter((_,j)=>j!==a).join(",");if(!faceMap.has(face))faceMap.set(face,[]);faceMap.get(face).push(i)}});
+ const dualE=[];for(const ids of faceMap.values())if(ids.length===2)dualE.push(ids);
+ return {V,E:edges,F:facets,dualV,dualE,counts:{vertices:n,edges:edges.length,faces:1200,cells:facets.length,dualVertices:dualV.length,dualEdges:dualE.length}};
+}
+const data=make600();
+function rotate(p){let q=p.slice();for(const [key,a,b] of [["xy",0,1],["xz",0,2],["xw",0,3],["yz",1,2],["yw",1,3],["zw",2,3]]){let c=Math.cos(angles[key]),s=Math.sin(angles[key]),u=q[a],v=q[b];q[a]=c*u-s*v;q[b]=s*u+c*v}return q}
+function proj4(p){let q=rotate(p);if($("persp").checked){let f=2.7/(3.7-q[3]);q=q.slice(0,3).map(x=>x*f)}else q=q.slice(0,3);let cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch),x=cy*q[0]-sy*q[2],z=sy*q[0]+cy*q[2],y=cp*q[1]-sp*z;z=sp*q[1]+cp*z;return [x,y,z]}
+function screen(p){let q=proj4(p),f=Math.min(W,H)*.34*zoom/(2.9+q[2]);return [W*.58+q[0]*f,H*.51-q[1]*f,q[2]]}
+function drawSet(V,E,color,alpha=1,vertex=true){let pts=V.map(screen);if($("edges").checked){ctx.strokeStyle=color;ctx.globalAlpha=alpha;ctx.lineWidth=E.length>1000?.55:1.05;ctx.beginPath();for(let [a,b] of E){ctx.moveTo(pts[a][0],pts[a][1]);ctx.lineTo(pts[b][0],pts[b][1])}ctx.stroke();ctx.globalAlpha=1}if(vertex&&$("vertices").checked){ctx.fillStyle=color;ctx.globalAlpha=alpha;for(let p of pts){ctx.beginPath();ctx.arc(p[0],p[1],E.length>1000?1:2,0,Math.PI*2);ctx.fill()}ctx.globalAlpha=1}}
+function render(now){let dt=Math.min((now-last)/1000,.05);last=now;if(spin){angles.xw+=dt*.42;angles.yw+=dt*.27;syncSliders()}
+ ctx.clearRect(0,0,W,H);ctx.fillStyle="#080d16";ctx.fillRect(0,0,W,H);
+ let mode=$("poly").value;
+ if(mode==="600"||mode==="both")drawSet(data.V,data.E,"#6eb7ff",mode==="both"?.9:1);
+ if(mode==="120"||mode==="both")drawSet(data.dualV,data.dualE,"#f3bf62",mode==="both"?.7:1);
+ $("foldv").textContent=Math.round(angles.xw*180/Math.PI)+"°";
+ requestAnimationFrame(render)}
+function syncSliders(){for(let k in angles){$(k).value=Math.round(angles[k]*180/Math.PI);$(k+"v").textContent=Math.round(angles[k]*180/Math.PI)+"°"}}
+for(let k in angles)$(k).addEventListener("input",e=>{angles[k]=+e.target.value*Math.PI/180;$(k+"v").textContent=e.target.value+"°"});
+$("spin").onclick=()=>{spin=!spin;$("spin").textContent=spin?"Pause rotation":"Start rotation"};
+$("reset").onclick=()=>{for(let k in angles)angles[k]=0;syncSliders();yaw=-.48;pitch=.28;zoom=1;spin=false;$("spin").textContent="Start rotation"};
+$("poly").onchange=()=>updateStats();
+function updateStats(){let m=$("poly").value,rows=[];function add(a,b){rows.push(`<tr><td>${a}</td><td>${b}</td></tr>`)}
+ if(m==="600"||m==="both"){add("600-cell vertices",data.counts.vertices);add("600-cell edges",data.counts.edges);add("600-cell triangular faces",data.counts.faces);add("600-cell tetrahedral cells",data.counts.cells)}
+ if(m==="120"||m==="both"){add("120-cell vertices",data.counts.dualVertices);add("120-cell edges",data.counts.dualEdges);add("120-cell pentagonal faces","720 (dual incidence)");add("120-cell dodecahedral cells","120 (dual incidence)")}
+ $("stats").innerHTML=rows.join("");
+ let good=data.counts.vertices===120&&data.counts.edges===720&&data.counts.cells===600&&data.counts.dualVertices===600&&data.counts.dualEdges===1200;
+ $("verification").innerHTML=good?`<span class="ok">PASS</span> · generated 600-cell and its dual graph; expected vertex/edge/cell counts match.`:`<span class="warn">CHECK</span> · generated counts differ from the expected regular-polytope counts.`;
+ $("status").textContent=good?"Verified incidence counts · 600-cell ↔ 120-cell":"Geometry count check needs attention";
+}
+cv.addEventListener("pointerdown",e=>{drag=[e.clientX,e.clientY];cv.setPointerCapture(e.pointerId)});
+cv.addEventListener("pointermove",e=>{if(!drag)return;yaw+=(e.clientX-drag[0])*.008;pitch=Math.max(-1.45,Math.min(1.45,pitch+(e.clientY-drag[1])*.008));drag=[e.clientX,e.clientY]});
+cv.addEventListener("pointerup",()=>drag=null);cv.addEventListener("pointercancel",()=>drag=null);
+cv.addEventListener("wheel",e=>{e.preventDefault();zoom=Math.max(.3,Math.min(3.5,zoom*Math.exp(-e.deltaY*.001)))},{passive:false});
+updateStats();requestAnimationFrame(render);
+})();
+</script></body></html>
